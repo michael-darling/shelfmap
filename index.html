@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>shelfmap: where your games sit</title>
+<style>
+:root{--bg:#fbfaf7;--surface:#f1efe8;--text:#1d1d1b;--text2:#5f5e5a;--line:#b4b2a9;--accent:#2a78d6;--border:rgba(0,0,0,.18);color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#1a1a19;--surface:#262624;--text:#f0efec;--text2:#c3c2b7;--line:#5f5e5a;--accent:#3987e5;--border:rgba(255,255,255,.22);color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:680px;margin:0 auto;padding:20px 16px 32px}
+h1{font-size:26px;font-weight:600;margin:0 0 4px;line-height:1.2}
+h2{font-size:17px;font-weight:600;margin:22px 0 8px}
+p{margin:0 0 14px;color:var(--text2);font-size:15px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:10px;font-size:14px;color:var(--text2)}
+[hidden]{display:none !important}
+button,select{font:inherit;font-size:14px;padding:8px 12px;background:transparent;color:var(--text);border:1px solid var(--border);border-radius:8px;cursor:pointer}
+select{padding:6px 10px}
+button:disabled,select:disabled{opacity:.6;cursor:default}
+label{display:flex;align-items:center;gap:8px}
+#drop{border:1.5px dashed var(--border);border-radius:12px;padding:28px 16px;text-align:center;color:var(--text2);margin-bottom:14px}
+#drop.over{border-color:var(--accent)}
+#err{color:#d03b3b;font-size:14px;margin-top:8px}
+#found{font-size:13px;margin:0 0 6px}
+#status{font-size:13px;margin:0 0 8px}
+#plot{display:block;width:100%;height:auto;background:var(--surface);border-radius:8px}
+.key{font-size:13px;margin:8px 0 0}
+#detail{min-height:64px;margin-top:12px;padding:10px 12px;background:var(--surface);border-radius:8px;font-size:14px;color:var(--text2)}
+#detail strong{display:block;color:var(--text);font-size:15px;font-weight:600;margin-bottom:4px}
+#list{list-style:none;padding:0;margin:0;columns:2 180px;font-size:14px}
+#list li{break-inside:avoid;padding:2px 0}
+#list button{border:0;padding:2px 0;color:var(--text);text-align:left;font-size:14px;border-radius:0}
+#list button[aria-current="true"]{font-weight:600;color:var(--accent)}
+small{display:block;margin-top:18px;color:var(--text2);font-size:13px}
+</style></head><body><main>
+<h1>shelfmap</h1>
+<p>Place your games on two spectrums, such as play time and weight, to see how your collection is spread out. Pick your BG Stats export file. The file is read in your browser and stays on your device.</p>
+
+<div id="drop">
+  <p style="margin:0 0 10px">Drop your BGStatsExport.json here, or choose it from your device.</p>
+  <button id="pick">Choose file</button>
+  <div id="err" role="alert"></div>
+</div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+
+<div id="app" hidden>
+  <div class="row">
+    <label>Horizontal <select id="ax" aria-label="Horizontal axis"></select></label>
+    <label>Vertical <select id="ay" aria-label="Vertical axis"></select></label>
+  </div>
+  <div class="row">
+    <label>Fits players <select id="count" aria-label="Fits this many players"></select></label>
+    <label><input type="checkbox" id="unplayed" checked> Include games never played</label>
+    <button id="again">Load a different file</button>
+  </div>
+  <p id="found" role="status"></p>
+  <p id="status" role="status"></p>
+  <svg id="plot" viewBox="0 0 560 420" role="img" aria-label="Scatter plot of your games"></svg>
+  <p class="key">Blue dots have been played. Grey dots have not. Bigger dots have more plays. Dots that land on the same spot are nudged a few pixels so each one can be seen.</p>
+  <div id="detail"></div>
+  <h2>Games in this view</h2>
+  <ul id="list"></ul>
+  <small>Positions are exact apart from that small nudge. Weight, minimum age, and player counts only appear when your export includes them. Nothing is uploaded or stored.</small>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const NS='http://www.w3.org/2000/svg';
+const W=560,H=420,M={l:54,r:16,t:14,b:48};
+const WEIGHT_KEYS=['weight','bggWeight','averageWeight','complexity'];
+const LABELS={minP:'fewest players',maxP:'most players',time:'play time',age:'minimum age',weight:'weight',plays:'plays'};
+let GAMES=[],FOUND={},TOTAL_PLAYS=0,SEL=null;
+
+function pos(v){const n=typeof v==='string'?parseFloat(v):v;return Number.isFinite(n)&&n>0?n:null;}
+function nonneg(v){const n=typeof v==='string'?parseFloat(v):v;return Number.isFinite(n)&&n>=0?n:null;}
+function h01(n){const x=Math.sin(n*12.9898)*43758.5453;return x-Math.floor(x);}
+
+function parse(j){
+  if(!j||typeof j!=='object'||!Array.isArray(j.games))throw new Error('This doesn\u2019t look like a BG Stats export (no games list found).');
+  const plays={};
+  const allPlays=(Array.isArray(j.plays)?j.plays:[]).filter(p=>p&&!p.ignored);
+  allPlays.forEach(p=>{plays[p.gameRefId]=(plays[p.gameRefId]||0)+1;});
+  const out=[];
+  j.games.forEach(g=>{
+    if(!g||!g.name)return;
+    const mn=pos(g.minPlayTime),mx=pos(g.maxPlayTime);
+    let weight=null;
+    for(const k of WEIGHT_KEYS){const w=pos(g[k]);if(w!==null){weight=w;break;}}
+    out.push({
+      idx:out.length,
+      id:g.id,
+      name:String(g.name).trim(),
+      plays:plays[g.id]||0,
+      minP:pos(g.minPlayers),
+      maxP:pos(g.maxPlayers),
+      time:mn&&mx?(mn+mx)/2:(mx||mn),
+      age:nonneg(g.minAge),
+      weight
+    });
+  });
+  if(!out.length)throw new Error('No named games were found in this file.');
+  FOUND={};
+  ['minP','maxP','time','age','weight'].forEach(k=>{FOUND[k]=out.some(g=>g[k]!=null);});
+  FOUND.plays=allPlays.length>0;
+  return {games:out,totalPlays:allPlays.length};
+}
+
+const AXES={
+  time:{label:'Play time (min)',get:g=>g.time,fmt:v=>String(Math.round(v))},
+  minP:{label:'Fewest players',get:g=>g.minP,fmt:v=>String(Math.round(v))},
+  maxP:{label:'Most players',get:g=>g.maxP,fmt:v=>String(Math.round(v))},
+  age:{label:'Minimum age',get:g=>g.age,fmt:v=>String(Math.round(v))},
+  weight:{label:'Weight',get:g=>g.weight,fmt:v=>v.toFixed(1)},
+  plays:{label:'Plays',get:g=>g.plays,fmt:v=>String(Math.round(v))}
+};
+
+function fillAxes(){
+  const avail=Object.keys(AXES).filter(k=>GAMES.some(g=>AXES[k].get(g)!=null));
+  ['ax','ay'].forEach(id=>{
+    const s=$(id);s.replaceChildren();
+    avail.forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=AXES[k].label;s.appendChild(o);});
+  });
+  const x=avail.includes('time')?'time':avail[0];
+  let y=avail.includes('weight')?'weight':(avail.includes('age')?'age':avail[0]);
+  if(y===x)y=avail.find(k=>k!==x)||x;
+  $('ax').value=x;$('ay').value=y;
+}
+
+function fillPlayers(){
+  const s=$('count');s.replaceChildren();
+  const any=document.createElement('option');any.value='';any.textContent='Any';s.appendChild(any);
+  const top=Math.min(12,Math.max(0,...GAMES.map(g=>g.maxP??g.minP??0)));
+  for(let n=1;n<=top;n++){const o=document.createElement('option');o.value=String(n);o.textContent=String(n);s.appendChild(o);}
+  s.value='';
+  s.disabled=!(FOUND.minP||FOUND.maxP);
+}
+
+function visible(){
+  const incl=$('unplayed').checked,n=$('count').value;
+  return GAMES.filter(g=>{
+    if(!incl&&g.plays===0)return false;
+    if(n){
+      const N=+n,lo=g.minP??g.maxP,hi=g.maxP??g.minP;
+      if(lo==null||N<lo||N>hi)return false;
+    }
+    return true;
+  });
+}
+
+function playersText(g){
+  const lo=g.minP??g.maxP,hi=g.maxP??g.minP;
+  if(lo==null)return 'unknown';
+  return lo===hi?String(lo):lo+' to '+hi;
+}
+
+function showDetail(g){
+  const d=$('detail');d.replaceChildren();
+  const h=document.createElement('strong');h.textContent=g.name;d.appendChild(h);
+  [
+    ['Players',playersText(g)],
+    ['Play time',g.time!=null?'about '+Math.round(g.time)+' min':'unknown'],
+    ['Minimum age',g.age!=null?g.age+'+':'unknown'],
+    ['Weight',g.weight!=null?g.weight.toFixed(2):'unknown'],
+    ['Plays',String(g.plays)]
+  ].forEach(([k,v])=>{const row=document.createElement('div');row.textContent=k+': '+v;d.appendChild(row);});
+}
+function clearDetail(){
+  const d=$('detail');d.replaceChildren();
+  const p=document.createElement('span');p.textContent='Select a dot or a name to see its details.';d.appendChild(p);
+}
+
+function drawList(list){
+  const ul=$('list');ul.replaceChildren();
+  list.slice().sort((a,b)=>a.name.localeCompare(b.name)).forEach(g=>{
+    const li=document.createElement('li');
+    const b=document.createElement('button');
+    b.textContent=g.name;
+    b.setAttribute('aria-current',String(g.idx===SEL));
+    b.addEventListener('click',()=>{SEL=g.idx;draw();});
+    li.appendChild(b);ul.appendChild(li);
+  });
+}
+
+function el(tag,attrs,parent){
+  const e=document.createElementNS(NS,tag);
+  for(const k in attrs)e.setAttribute(k,attrs[k]);
+  parent.appendChild(e);
+  return e;
+}
+
+function domain(vals){
+  let lo=Math.min(...vals),hi=Math.max(...vals);
+  if(lo===hi){lo-=1;hi+=1;}
+  const pad=(hi-lo)*0.06;
+  return [lo>=0?Math.max(0,lo-pad):lo-pad,hi+pad];
+}
+
+function draw(){
+  const svg=$('plot');svg.replaceChildren();
+  const AX=AXES[$('ax').value],AY=AXES[$('ay').value];
+  const base=visible();
+  const pts=base.filter(g=>AX.get(g)!=null&&AY.get(g)!=null);
+  const missing=base.length-pts.length,hidden=GAMES.length-base.length;
+  $('status').textContent=pts.length+' shown'+(hidden?', '+hidden+' hidden by filters':'')+(missing?', '+missing+' left out because a value is missing':'')+'.';
+  drawList(pts);
+  const sg=SEL!=null?GAMES[SEL]:null;
+  if(sg&&pts.includes(sg))showDetail(sg);else clearDetail();
+  if(!pts.length){svg.setAttribute('aria-label','No games to plot');return;}
+  svg.setAttribute('aria-label','Scatter plot of your games: '+AX.label+' against '+AY.label);
+
+  const [x0,x1]=domain(pts.map(AX.get)),[y0,y1]=domain(pts.map(AY.get));
+  const sx=v=>M.l+(v-x0)/(x1-x0)*(W-M.l-M.r);
+  const sy=v=>H-M.b-(v-y0)/(y1-y0)*(H-M.t-M.b);
+
+  let last='';
+  for(let i=0;i<=4;i++){
+    const xv=x0+(x1-x0)*i/4,px=sx(xv);
+    el('line',{x1:px,x2:px,y1:M.t,y2:H-M.b,style:'stroke:var(--border);stroke-width:1'},svg);
+    const xl=AX.fmt(xv);
+    if(xl!==last){el('text',{x:px,y:H-M.b+16,'text-anchor':'middle',style:'fill:var(--text2);font-size:12px'},svg).textContent=xl;last=xl;}
+  }
+  last='';
+  for(let i=0;i<=4;i++){
+    const yv=y0+(y1-y0)*i/4,py=sy(yv);
+    el('line',{x1:M.l,x2:W-M.r,y1:py,y2:py,style:'stroke:var(--border);stroke-width:1'},svg);
+    const yl=AY.fmt(yv);
+    if(yl!==last){el('text',{x:M.l-8,y:py+4,'text-anchor':'end',style:'fill:var(--text2);font-size:12px'},svg).textContent=yl;last=yl;}
+  }
+  el('rect',{x:M.l,y:M.t,width:W-M.l-M.r,height:H-M.t-M.b,fill:'none',style:'stroke:var(--line);stroke-width:1'},svg);
+  el('text',{x:(M.l+W-M.r)/2,y:H-6,'text-anchor':'middle',style:'fill:var(--text);font-size:13px'},svg).textContent=AX.label;
+  el('text',{x:0,y:0,'text-anchor':'middle',transform:'translate(14,'+((M.t+H-M.b)/2)+') rotate(-90)',style:'fill:var(--text);font-size:13px'},svg).textContent=AY.label;
+
+  pts.forEach(g=>{
+    const dx=(h01(g.idx*2+1)-0.5)*8,dy=(h01(g.idx*2+2)-0.5)*8;
+    const r=4+Math.min(Math.sqrt(g.plays)*1.3,7)+(g.idx===SEL?2:0);
+    const picked=g.idx===SEL;
+    const c=el('circle',{
+      cx:sx(AX.get(g))+dx,cy:sy(AY.get(g))+dy,r,
+      style:'fill:'+(g.plays?'var(--accent)':'var(--text2)')+';fill-opacity:.75;stroke:'+(picked?'var(--text)':'none')+';stroke-width:2;cursor:pointer'
+    },svg);
+    el('title',{},c).textContent=g.name;
+    c.addEventListener('click',()=>{SEL=g.idx;draw();});
+  });
+}
+
+function load(file){
+  $('err').textContent='';
+  file.text().then(t=>{
+    let j;
+    try{j=JSON.parse(t);}catch(e){throw new Error('That file isn\u2019t valid JSON.');}
+    const r=parse(j);
+    GAMES=r.games;TOTAL_PLAYS=r.totalPlays;SEL=null;
+    fillAxes();fillPlayers();
+    const have=Object.keys(LABELS).filter(k=>FOUND[k]).map(k=>LABELS[k]);
+    const lack=Object.keys(LABELS).filter(k=>!FOUND[k]).map(k=>LABELS[k]);
+    $('found').textContent=GAMES.length+' games, '+TOTAL_PLAYS+' plays. Found: '+(have.join(', ')||'nothing extra')+'.'+(lack.length?' Not in this file: '+lack.join(', ')+'.':'');
+    $('drop').hidden=true;$('app').hidden=false;
+    draw();
+  }).catch(e=>{
+    $('err').textContent=e&&e.message?e.message:'That file couldn\u2019t be read.';
+  });
+}
+
+const drop=$('drop');
+['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over');}));
+['dragleave','drop'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over');}));
+drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)load(f);});
+$('pick').addEventListener('click',()=>$('file').click());
+$('again').addEventListener('click',()=>$('file').click());
+$('file').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f)load(f);});
+['ax','ay','count','unplayed'].forEach(id=>$(id).addEventListener('change',()=>draw()));
+</script>
+</body></html>
