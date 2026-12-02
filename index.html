@@ -49,6 +49,7 @@ small{display:block;margin-top:18px;color:var(--text2);font-size:13px}
   <div class="row">
     <label>Fits players <select id="count" aria-label="Fits this many players"></select></label>
     <label><input type="checkbox" id="unplayed" checked> Include games never played</label>
+    <label><input type="checkbox" id="expansions"> Include expansions</label>
     <button id="again">Load a different file</button>
   </div>
   <p id="found" role="status"></p>
@@ -93,7 +94,8 @@ function parse(j){
       maxP:pos(g.maxPlayerCount)??pos(g.maxPlayers),
       time:mn&&mx?(mn+mx)/2:(mx||mn),
       age:nonneg(g.minAge),
-      weight
+      weight,
+      isExp:!!g.isExpansion
     });
   });
   if(!out.length)throw new Error('No named games were found in this file.');
@@ -134,8 +136,9 @@ function fillPlayers(){
 }
 
 function visible(){
-  const incl=$('unplayed').checked,n=$('count').value;
+  const incl=$('unplayed').checked,n=$('count').value,exp=$('expansions').checked;
   return GAMES.filter(g=>{
+    if(!exp&&g.isExp)return false;
     if(!incl&&g.plays===0)return false;
     if(n){
       const N=+n,lo=g.minP??g.maxP,hi=g.maxP??g.minP;
@@ -266,6 +269,6 @@ drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)load(f);})
 $('pick').addEventListener('click',()=>$('file').click());
 $('again').addEventListener('click',()=>$('file').click());
 $('file').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f)load(f);});
-['ax','ay','count','unplayed'].forEach(id=>$(id).addEventListener('change',()=>draw()));
+['ax','ay','count','unplayed','expansions'].forEach(id=>$(id).addEventListener('change',()=>draw()));
 </script>
 </body></html>
