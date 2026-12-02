@@ -89,8 +89,8 @@ function parse(j){
       id:g.id,
       name:String(g.name).trim(),
       plays:plays[g.id]||0,
-      minP:pos(g.minPlayers),
-      maxP:pos(g.maxPlayers),
+      minP:pos(g.minPlayerCount)??pos(g.minPlayers),
+      maxP:pos(g.maxPlayerCount)??pos(g.maxPlayers),
       time:mn&&mx?(mn+mx)/2:(mx||mn),
       age:nonneg(g.minAge),
       weight
